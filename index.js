@@ -140,7 +140,7 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 }
 
 app.event('app_mention', async ({ event, say }) => {
-	log('[event:app_mention] received', { channel: event.channel, ts: event.ts })
+    log('[event:app_mention] received', { channel: event.channel, ts: event.ts, raw: event.text })
 	const ts = event.thread_ts || event.ts
 	const text = (event.text || '').replace(/<@[^>]+>\s*/, '')
 	await handleQuestion({ say, event, text, thread_ts: ts })
@@ -157,12 +157,20 @@ app.message(async ({ message, say }) => {
 })
 
 ;(async () => {
-	await app.start()
-	log('Slack bot running in Socket Mode')
+    await app.start()
+    log('Slack bot running in Socket Mode')
+    // Startup self-test for cursor-agent (short timeout, once at boot)
+    try {
+        const testPrompt = 'ping'
+        const result = await runCursorAgentInWsl(testPrompt, { timeoutMs: 10000 })
+        log('[startup-self-test] cursor-agent OK, sample output length:', result.length)
+    } catch (e) {
+        log('[startup-self-test] cursor-agent FAILED:', e && e.message ? e.message : e)
+    }
 })()
 
 app.error((error) => {
 	log('[bolt:error]', error)
-})()
+})
 
 
