@@ -49,14 +49,23 @@ function buildPromptWithTemplate(userQuestion) {
     let template = ''
     try {
         template = fs.readFileSync(promptTemplatePath, 'utf8')
-    } catch (_) {
+    } catch (err) {
         // no template file present; fall back to raw question
+        log('[buildPromptWithTemplate] Template file not found or unreadable, using raw question', { 
+            path: promptTemplatePath, 
+            error: err.code || err.message 
+        })
     }
     if (template && template.trim()) {
-        if (template.includes('{{QUESTION}}')) {
-            return template.replace(/\{\{QUESTION\}\}/g, userQuestion)
+        try {
+            if (template.includes('{{QUESTION}}')) {
+                return template.replace(/\{\{QUESTION\}\}/g, userQuestion)
+            }
+            return `${template.trim()}\n\n${userQuestion}`
+        } catch (err) {
+            log('[buildPromptWithTemplate] Error processing template, using raw question', { error: err.message })
+            return userQuestion
         }
-        return `${template.trim()}\n\n${userQuestion}`
     }
     return userQuestion
 }
@@ -117,58 +126,151 @@ const app = new App({
 	logLevel: boltLogLevel
 })
 
+async function safeSay(say, params) {
+	try {
+		await say(params)
+		return true
+	} catch (err) {
+		log('[safeSay] failed', { error: err.message || String(err), params })
+		return false
+	}
+}
+
 async function handleQuestion({ say, event, text, thread_ts }) {
 	const question = text || ''
 	if (!question.trim()) {
-		await say({ thread_ts, text: 'Please provide a question.' })
+		await safeSay(say, { thread_ts, text: 'Please provide a question.' })
 		return
 	}
 	log('[handleQuestion] received', { thread_ts, textLen: question.length })
-	await say({ thread_ts, text: 'Processing with cursor-agent…' })
+	await safeSay(say, { thread_ts, text: 'Processing with cursor-agent…' })
+	
 	try {
 		const combinedPrompt = buildPromptWithTemplate(question)
 		log('[handleQuestion] combinedPrompt', { length: combinedPrompt.length })
-        const answer = await runCursorAgentInWsl(combinedPrompt)
+		
+		let answer
+		try {
+			answer = await runCursorAgentInWsl(combinedPrompt)
+		} catch (cursorErr) {
+			// cursor-agent specific error
+			const errMsg = cursorErr.message || String(cursorErr)
+			log('[handleQuestion] cursor-agent error', { error: errMsg })
+			
+			// Provide helpful error message based on error type
+			let userMessage = '❌ **cursor-agent Error**\n\n'
+			if (errMsg.includes('timed out')) {
+				userMessage += 'The request took too long to process (timeout). Please try a simpler question or try again later.'
+			} else if (errMsg.includes('spawn') || errMsg.includes('ENOENT')) {
+				userMessage += 'Failed to start cursor-agent. Please check that WSL and cursor-agent are properly configured.'
+			} else {
+				userMessage += `\`\`\`\n${errMsg}\n\`\`\``
+			}
+			
+			await safeSay(say, { thread_ts, text: userMessage })
+			return
+		}
+		
+		if (!answer || !answer.trim()) {
+			log('[handleQuestion] empty answer received')
+			await safeSay(say, { 
+				thread_ts, 
+				text: '⚠️ cursor-agent returned an empty response. Please try rephrasing your question.' 
+			})
+			return
+		}
+		
 		const chunks = chunkText(answer, 3500)
 		log('[handleQuestion] answer', { chunks: chunks.length, totalLen: answer.length })
-		for (const chunk of chunks) {
-			await say({ thread_ts, text: chunk })
+		
+		for (let i = 0; i < chunks.length; i++) {
+			const success = await safeSay(say, { thread_ts, text: chunks[i] })
+			if (!success) {
+				log('[handleQuestion] failed to send chunk', { chunkIndex: i, totalChunks: chunks.length })
+				// Try to notify about partial response
+				await safeSay(say, { 
+					thread_ts, 
+					text: `⚠️ Failed to send complete response (sent ${i}/${chunks.length} parts). Please try again.` 
+				})
+				break
+			}
 		}
 	} catch (err) {
+		// Catch any other unexpected errors
 		const msg = (err && err.message) ? err.message : String(err)
-		log('[handleQuestion] error', msg)
-		await say({ thread_ts, text: `Error: ${msg}` })
+		const stack = err && err.stack ? err.stack : ''
+		log('[handleQuestion] unexpected error', { message: msg, stack })
+		await safeSay(say, { 
+			thread_ts, 
+			text: `❌ **Unexpected Error**\n\nSomething went wrong while processing your request.\n\`\`\`\n${msg}\n\`\`\`` 
+		})
 	}
 }
 
 app.event('app_mention', async ({ event, say }) => {
-    log('[event:app_mention] received', { channel: event.channel, ts: event.ts, raw: event.text })
-	const ts = event.thread_ts || event.ts
-	const text = (event.text || '').replace(/<@[^>]+>\s*/, '')
-	await handleQuestion({ say, event, text, thread_ts: ts })
+	try {
+		log('[event:app_mention] received', { channel: event.channel, ts: event.ts, raw: event.text })
+		const ts = event.thread_ts || event.ts
+		const text = (event.text || '').replace(/<@[^>]+>\s*/, '')
+		await handleQuestion({ say, event, text, thread_ts: ts })
+	} catch (err) {
+		log('[event:app_mention] handler error', { error: err.message || String(err), stack: err.stack })
+		// Try to notify user about the error
+		try {
+			const ts = event.thread_ts || event.ts
+			await safeSay(say, { 
+				thread_ts: ts, 
+				text: '❌ Failed to process your mention. Please try again later.' 
+			})
+		} catch (innerErr) {
+			log('[event:app_mention] failed to send error notification', { error: innerErr.message })
+		}
+	}
 })
 
 app.message(async ({ message, say }) => {
-	if (message.subtype) return
-	const channelType = message.channel_type
-	if (channelType !== 'im' && channelType !== 'mpim') return
-	log('[event:message.im] received', { channel: message.channel, ts: message.ts })
-	const ts = message.thread_ts || message.ts
-	const text = message.text || ''
-	await handleQuestion({ say, event: message, text, thread_ts: ts })
+	try {
+		if (message.subtype) return
+		const channelType = message.channel_type
+		if (channelType !== 'im' && channelType !== 'mpim') return
+		log('[event:message.im] received', { channel: message.channel, ts: message.ts })
+		const ts = message.thread_ts || message.ts
+		const text = message.text || ''
+		await handleQuestion({ say, event: message, text, thread_ts: ts })
+	} catch (err) {
+		log('[event:message] handler error', { error: err.message || String(err), stack: err.stack })
+		// Try to notify user about the error
+		try {
+			const ts = message.thread_ts || message.ts
+			await safeSay(say, { 
+				thread_ts: ts, 
+				text: '❌ Failed to process your message. Please try again later.' 
+			})
+		} catch (innerErr) {
+			log('[event:message] failed to send error notification', { error: innerErr.message })
+		}
+	}
 })
 
 ;(async () => {
-	await app.start()
-	log('Slack bot running in Socket Mode')
+	try {
+		await app.start()
+		log('✅ Slack bot running in Socket Mode')
+	} catch (err) {
+		log('❌ Failed to start Slack app:', err.message || String(err))
+		log('Stack:', err.stack)
+		process.exit(1)
+	}
+	
 	// Startup self-test for cursor-agent (short timeout, once at boot)
 	if (process.env.SKIP_STARTUP_TEST !== 'true') {
 		try {
 			const testPrompt = 'ping'
 			const result = await runCursorAgentInWsl(testPrompt, { timeoutMs: 30000 })
-			log('[startup-self-test] cursor-agent OK, sample output length:', result.length)
+			log('[startup-self-test] ✅ cursor-agent OK, sample output length:', result.length)
 		} catch (e) {
-			log('[startup-self-test] cursor-agent FAILED (set SKIP_STARTUP_TEST=true in .env to skip):', e && e.message ? e.message : e)
+			log('[startup-self-test] ⚠️ cursor-agent FAILED (bot will still run, set SKIP_STARTUP_TEST=true in .env to skip):', e && e.message ? e.message : e)
+			log('[startup-self-test] The bot will continue running but may fail when processing questions.')
 		}
 	} else {
 		log('[startup-self-test] skipped (SKIP_STARTUP_TEST=true)')
@@ -176,7 +278,30 @@ app.message(async ({ message, say }) => {
 })()
 
 app.error((error) => {
-	log('[bolt:error]', error)
+	// Global error handler for Bolt framework errors
+	log('[bolt:error] Global error caught:', {
+		message: error.message || String(error),
+		code: error.code || 'N/A',
+		stack: error.stack
+	})
+	// Don't crash - let the bot continue running
+})
+
+// Handle uncaught exceptions and unhandled rejections to prevent crash
+process.on('uncaughtException', (error) => {
+	log('[process:uncaughtException] ❌ Critical error:', {
+		message: error.message || String(error),
+		stack: error.stack
+	})
+	// Log but don't exit - try to keep the bot running
+})
+
+process.on('unhandledRejection', (reason, promise) => {
+	log('[process:unhandledRejection] ⚠️ Unhandled promise rejection:', {
+		reason: reason instanceof Error ? reason.message : String(reason),
+		stack: reason instanceof Error ? reason.stack : undefined
+	})
+	// Log but don't exit - try to keep the bot running
 })
 
 
