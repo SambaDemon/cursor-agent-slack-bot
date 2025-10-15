@@ -2,6 +2,8 @@
 
 const { App, LogLevel } = require('@slack/bolt')
 const { spawn } = require('child_process')
+const fs = require('fs')
+const path = require('path')
 require('dotenv').config()
 
 // Env
@@ -11,6 +13,7 @@ const workDirWin = process.env.WORK_DIR_WIN || process.cwd()
 const workDirWslEnv = process.env.WORK_DIR_WSL || ''
 const wslDistro = process.env.WSL_DISTRO || 'Ubuntu'
 const cursorAgentCmd = process.env.CURSOR_AGENT_CMD || 'cursor-agent'
+const promptTemplatePath = process.env.PROMPT_TEMPLATE_PATH || path.join(process.cwd(), 'prompt_template.md')
 
 if (!slackBotToken || !slackAppToken) {
 	console.error('Missing SLACK_BOT_TOKEN or SLACK_APP_TOKEN in .env')
@@ -34,6 +37,22 @@ function chunkText(text, max = 3500) {
 		i += max
 	}
 	return chunks
+}
+
+function buildPromptWithTemplate(userQuestion) {
+    let template = ''
+    try {
+        template = fs.readFileSync(promptTemplatePath, 'utf8')
+    } catch (_) {
+        // no template file present; fall back to raw question
+    }
+    if (template && template.trim()) {
+        if (template.includes('{{QUESTION}}')) {
+            return template.replace(/\{\{QUESTION\}\}/g, userQuestion)
+        }
+        return `${template.trim()}\n\n${userQuestion}`
+    }
+    return userQuestion
 }
 
 function runCursorAgentInWsl(prompt, { timeoutMs = 240000 } = {}) {
@@ -92,7 +111,8 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 	}
 	await say({ thread_ts, text: 'Processing with cursor-agent…' })
 	try {
-		const answer = await runCursorAgentInWsl(question)
+        const combinedPrompt = buildPromptWithTemplate(question)
+        const answer = await runCursorAgentInWsl(combinedPrompt)
 		const chunks = chunkText(answer, 3500)
 		for (const chunk of chunks) {
 			await say({ thread_ts, text: chunk })
