@@ -13,7 +13,8 @@
 			"bot": [
 				"app_mentions:read",
 				"chat:write",
-				"im:history"
+				"im:history",
+				"channels:history"
 			]
 		}
 	},
