@@ -158,16 +158,20 @@ app.message(async ({ message, say }) => {
 })
 
 ;(async () => {
-    await app.start()
-    log('Slack bot running in Socket Mode')
-    // Startup self-test for cursor-agent (short timeout, once at boot)
-    try {
-        const testPrompt = 'ping'
-        const result = await runCursorAgentInWsl(testPrompt, { timeoutMs: 10000 })
-        log('[startup-self-test] cursor-agent OK, sample output length:', result.length)
-    } catch (e) {
-        log('[startup-self-test] cursor-agent FAILED:', e && e.message ? e.message : e)
-    }
+	await app.start()
+	log('Slack bot running in Socket Mode')
+	// Startup self-test for cursor-agent (short timeout, once at boot)
+	if (process.env.SKIP_STARTUP_TEST !== 'true') {
+		try {
+			const testPrompt = 'ping'
+			const result = await runCursorAgentInWsl(testPrompt, { timeoutMs: 30000 })
+			log('[startup-self-test] cursor-agent OK, sample output length:', result.length)
+		} catch (e) {
+			log('[startup-self-test] cursor-agent FAILED (set SKIP_STARTUP_TEST=true in .env to skip):', e && e.message ? e.message : e)
+		}
+	} else {
+		log('[startup-self-test] skipped (SKIP_STARTUP_TEST=true)')
+	}
 })()
 
 app.error((error) => {
