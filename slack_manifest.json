@@ -1,11 +1,12 @@
 {
-	"_display_name": "SlackCursorHelper",
+	"display_information": {
+		"name": "SlackCursorHelper"
+	},
 	"features": {
 		"bot_user": {
 			"display_name": "SlackCursorHelper",
 			"always_online": true
-		},
-		"slash_commands": []
+		}
 	},
 	"oauth_config": {
 		"scopes": {
@@ -13,8 +14,6 @@
 				"app_mentions:read",
 				"chat:write",
 				"im:history"
-				/* Optional if you want to respond in public channels without DMs only
-				"channels:history" */
 			]
 		}
 	},
