@@ -64,10 +64,11 @@ function buildPromptWithTemplate(userQuestion) {
 function runCursorAgentInWsl(prompt, { timeoutMs = 240000 } = {}) {
 	return new Promise((resolve, reject) => {
 		const workingDir = workDirWslEnv || windowsPathToWsl(workDirWin)
-		// Escape single quotes in the prompt for bash -c
-		const escapedPrompt = prompt.replace(/'/g, "'\\''")
+		// Strip CRLF and escape single quotes for bash
+		const cleanPrompt = prompt.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+		const escapedPrompt = cleanPrompt.replace(/'/g, "'\\''")
 		const bashCmd = `cd ${workingDir} && ${cursorAgentCmd} -p '${escapedPrompt}'`
-		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir, promptLen: prompt.length })
+		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir, promptLen: cleanPrompt.length })
 		const args = ['-d', wslDistro, 'bash', '-lc', bashCmd]
 		const child = spawn('wsl', args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
