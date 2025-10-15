@@ -14,6 +14,12 @@ const workDirWslEnv = process.env.WORK_DIR_WSL || ''
 const wslDistro = process.env.WSL_DISTRO || 'Ubuntu'
 const cursorAgentCmd = process.env.CURSOR_AGENT_CMD || 'cursor-agent'
 const promptTemplatePath = process.env.PROMPT_TEMPLATE_PATH || path.join(process.cwd(), 'prompt_template.md')
+const logLevelEnv = (process.env.LOG_LEVEL || 'INFO').toUpperCase()
+const boltLogLevel = LogLevel[logLevelEnv] || LogLevel.INFO
+
+const log = (...args) => {
+	console.log(new Date().toISOString(), ...args)
+}
 
 if (!slackBotToken || !slackAppToken) {
 	console.error('Missing SLACK_BOT_TOKEN or SLACK_APP_TOKEN in .env')
@@ -59,7 +65,8 @@ function runCursorAgentInWsl(prompt, { timeoutMs = 240000 } = {}) {
 	return new Promise((resolve, reject) => {
 		const workingDir = workDirWslEnv || windowsPathToWsl(workDirWin)
 		const base64Prompt = Buffer.from(prompt, 'utf8').toString('base64')
-		const bashCmd = `cd ${workingDir} && PROMPT=$(echo ${base64Prompt} | base64 -d); ${cursorAgentCmd} -p "$PROMPT"`
+		const bashCmd = `cd ${workingDir} && PROMPT=$(echo ${base64Prompt} | base64 -d); ${cursorAgentCmd} -p \"$PROMPT\"`
+		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir })
 		const args = ['-d', wslDistro, 'bash', '-lc', bashCmd]
 		const child = spawn('wsl', args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
@@ -81,12 +88,17 @@ function runCursorAgentInWsl(prompt, { timeoutMs = 240000 } = {}) {
 			if (finished) return
 			finished = true
 			clearTimeout(timer)
+			log('[cursor-agent] error', err)
 			reject(err)
 		})
 		child.on('close', (code) => {
 			if (finished) return
 			finished = true
 			clearTimeout(timer)
+			log('[cursor-agent] close', { code, stdoutLen: stdout.length, stderrLen: stderr.length })
+			if (stderr) {
+				log('[cursor-agent] stderr (truncated):', stderr.slice(0, 500))
+			}
 			if (code === 0) {
 				resolve(stdout.trim())
 			} else {
@@ -100,7 +112,7 @@ const app = new App({
 	token: slackBotToken,
 	appToken: slackAppToken,
 	socketMode: true,
-	logLevel: LogLevel.INFO
+	logLevel: boltLogLevel
 })
 
 async function handleQuestion({ say, event, text, thread_ts }) {
@@ -109,21 +121,26 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 		await say({ thread_ts, text: 'Please provide a question.' })
 		return
 	}
+	log('[handleQuestion] received', { thread_ts, textLen: question.length })
 	await say({ thread_ts, text: 'Processing with cursor-agent…' })
 	try {
-        const combinedPrompt = buildPromptWithTemplate(question)
+		const combinedPrompt = buildPromptWithTemplate(question)
+		log('[handleQuestion] combinedPrompt', { length: combinedPrompt.length })
         const answer = await runCursorAgentInWsl(combinedPrompt)
 		const chunks = chunkText(answer, 3500)
+		log('[handleQuestion] answer', { chunks: chunks.length, totalLen: answer.length })
 		for (const chunk of chunks) {
 			await say({ thread_ts, text: chunk })
 		}
 	} catch (err) {
 		const msg = (err && err.message) ? err.message : String(err)
+		log('[handleQuestion] error', msg)
 		await say({ thread_ts, text: `Error: ${msg}` })
 	}
 }
 
 app.event('app_mention', async ({ event, say }) => {
+	log('[event:app_mention] received', { channel: event.channel, ts: event.ts })
 	const ts = event.thread_ts || event.ts
 	const text = (event.text || '').replace(/<@[^>]+>\s*/, '')
 	await handleQuestion({ say, event, text, thread_ts: ts })
@@ -133,6 +150,7 @@ app.message(async ({ message, say }) => {
 	if (message.subtype) return
 	const channelType = message.channel_type
 	if (channelType !== 'im' && channelType !== 'mpim') return
+	log('[event:message.im] received', { channel: message.channel, ts: message.ts })
 	const ts = message.thread_ts || message.ts
 	const text = message.text || ''
 	await handleQuestion({ say, event: message, text, thread_ts: ts })
@@ -140,7 +158,11 @@ app.message(async ({ message, say }) => {
 
 ;(async () => {
 	await app.start()
-	console.log('Slack bot running in Socket Mode')
+	log('Slack bot running in Socket Mode')
+})()
+
+app.error((error) => {
+	log('[bolt:error]', error)
 })()
 
 
