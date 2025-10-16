@@ -70,15 +70,35 @@ function buildPromptWithTemplate(userQuestion) {
     return userQuestion
 }
 
-function runCursorAgentInWsl(prompt, { timeoutMs = 240000 } = {}) {
+function getResumeMessageId(event) {
+    // For regular messages: use the message's own ts
+    if (!event.thread_ts) {
+        log('[getResumeMessageId] Regular message - using own ts:', event.ts)
+        return event.ts
+    }
+    
+    // For thread messages: use the thread_ts (which is the parent message's ts)
+    // This ensures we resume from the original message that started the thread
+    log('[getResumeMessageId] Thread message - using parent ts:', event.thread_ts, 'current ts:', event.ts)
+    return event.thread_ts
+}
+
+function runCursorAgentInWsl(prompt, { timeoutMs = 240000, resumeId = null } = {}) {
 	return new Promise((resolve, reject) => {
 		const workingDir = workDirWslEnv || windowsPathToWsl(workDirWin)
 		// Strip CRLF and escape single quotes for bash
 		const cleanPrompt = prompt.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 		const escapedPrompt = cleanPrompt.replace(/'/g, "'\\''")
-		const bashCmd = `cd ${workingDir} && ${cursorAgentCmd} -p '${escapedPrompt}'`
-		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir, promptLen: cleanPrompt.length })
-		const args = ['-d', wslDistro, 'bash', '-lc', bashCmd]
+		
+		// Build command with optional --resume parameter
+		let bashCmd = `cd ${workingDir} && ${cursorAgentCmd} -p '${escapedPrompt}'`
+		if (resumeId) {
+			const escapedResumeId = resumeId.replace(/'/g, "'\\''")
+			bashCmd += ` --resume '${escapedResumeId}'`
+		}
+		
+		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir, promptLen: cleanPrompt.length, resumeId })
+		const args = ['-d', wslDistro, '-u', 'readonly-user', 'bash', '-lc', bashCmd]
 		const child = spawn('wsl', args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
 		let stdout = ''
@@ -142,7 +162,10 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 		await safeSay(say, { thread_ts, text: 'Please provide a question.' })
 		return
 	}
-	log('[handleQuestion] received', { thread_ts, textLen: question.length })
+	
+	// Determine the correct message ID for resuming
+	const resumeId = getResumeMessageId(event)
+	log('[handleQuestion] received', { thread_ts, textLen: question.length, resumeId })
 	await safeSay(say, { thread_ts, text: 'Processing with cursor-agent…' })
 	
 	try {
@@ -151,7 +174,7 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 		
 		let answer
 		try {
-			answer = await runCursorAgentInWsl(combinedPrompt)
+			answer = await runCursorAgentInWsl(combinedPrompt, { resumeId })
 		} catch (cursorErr) {
 			// cursor-agent specific error
 			const errMsg = cursorErr.message || String(cursorErr)
@@ -235,6 +258,7 @@ app.message(async ({ message, say }) => {
 		if (channelType !== 'im' && channelType !== 'mpim') return
 		log('[event:message.im] received', { channel: message.channel, ts: message.ts })
 		const ts = message.thread_ts || message.ts
+		log('[event:message.im] ts', ts)
 		const text = message.text || ''
 		await handleQuestion({ say, event: message, text, thread_ts: ts })
 	} catch (err) {
