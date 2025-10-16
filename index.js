@@ -12,6 +12,7 @@ const slackAppToken = process.env.SLACK_APP_TOKEN
 const workDirWin = process.env.WORK_DIR_WIN || process.cwd()
 const workDirWslEnv = process.env.WORK_DIR_WSL || ''
 const wslDistro = process.env.WSL_DISTRO || 'Ubuntu'
+const wslUser = process.env.WSL_USER || 'readonly-user'
 const cursorAgentCmd = process.env.CURSOR_AGENT_CMD || 'cursor-agent'
 const promptTemplatePath = process.env.PROMPT_TEMPLATE_PATH || path.join(process.cwd(), 'prompt_template.md')
 const logLevelEnv = (process.env.LOG_LEVEL || 'INFO').toUpperCase()
@@ -97,8 +98,8 @@ function runCursorAgentInWsl(prompt, { timeoutMs = 240000, resumeId = null } = {
 			bashCmd += ` --resume '${escapedResumeId}'`
 		}
 		
-		log('[cursor-agent] start', { distro: wslDistro, cwd: workingDir, promptLen: cleanPrompt.length, resumeId })
-		const args = ['-d', wslDistro, '-u', 'readonly-user', 'bash', '-lc', bashCmd]
+		log('[cursor-agent] start', { distro: wslDistro, user: wslUser, cwd: workingDir, promptLen: cleanPrompt.length, resumeId })
+		const args = ['-d', wslDistro, '-u', wslUser, 'bash', '-lc', bashCmd]
 		const child = spawn('wsl', args, { stdio: ['ignore', 'pipe', 'pipe'] })
 
 		let stdout = ''
