@@ -166,12 +166,15 @@ async function handleQuestion({ say, event, text, thread_ts }) {
 	
 	// Determine the correct message ID for resuming
 	const resumeId = getResumeMessageId(event)
-	log('[handleQuestion] received', { thread_ts, textLen: question.length, resumeId })
+	const isResuming = resumeId !== event.ts // If resumeId != current message ts, we're resuming
+	
+	log('[handleQuestion] received', { thread_ts, textLen: question.length, resumeId, isResuming })
 	await safeSay(say, { thread_ts, text: 'Processing with cursor-agent…' })
 	
 	try {
-		const combinedPrompt = buildPromptWithTemplate(question)
-		log('[handleQuestion] combinedPrompt', { length: combinedPrompt.length })
+		// Only use template for first messages, not when resuming conversations
+		const combinedPrompt = isResuming ? question : buildPromptWithTemplate(question)
+		log('[handleQuestion] combinedPrompt', { length: combinedPrompt.length, isResuming })
 		
 		let answer
 		try {
